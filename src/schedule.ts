@@ -1,5 +1,5 @@
 const dayOfWeek = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const
-type DayOfWeek = typeof dayOfWeek[number]
+type DayOfWeek = (typeof dayOfWeek)[number]
 type Schedule = { schedule: DayOfWeek[] | number }
 
 const Schedule = {
@@ -22,7 +22,7 @@ const Schedule = {
         return flags | mask
       }, 0)
       const hexCode = flags.toString(16).padStart(2, '0')
-      return 'w' + hexCode
+      return `w${hexCode}`
     } else {
       return schedule.toString()
     }

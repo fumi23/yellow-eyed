@@ -1,28 +1,15 @@
-import { strict as assert } from 'assert'
+import { strict as assert } from 'node:assert'
 
-import Result from './result'
-import Schedule from './schedule'
-import Time from './time'
-import { chop } from './util/array'
-import YellowEyedRaw from './yellow-eyed-raw'
+import Result from './result.ts'
+import Schedule from './schedule.ts'
+import Time from './time.ts'
+import { chop } from './util/array.ts'
+import YellowEyedRaw from './yellow-eyed-raw.ts'
 
 const DOCUMENT_PATH = 'https://i-remocon.com/hp/documents/IRM03WLA_command_ref_v1.pdf'
 
 type Command =
-  | 'au'
-  | 'vr'
-  | 'li'
-  | 'hu'
-  | 'te'
-  | 'se'
-  | 'is'
-  | 'ic'
-  | 'cc'
-  | 'tg'
-  | 'ts'
-  | 'tm'
-  | 'tl'
-  | 'td'
+  'au' | 'vr' | 'li' | 'hu' | 'te' | 'se' | 'is' | 'ic' | 'cc' | 'tg' | 'ts' | 'tm' | 'tl' | 'td'
 type Version = { version: string }
 type Illuminance = { illuminance: number }
 type Humidity = { humidity: number }

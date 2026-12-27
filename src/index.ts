@@ -1,5 +1,5 @@
-import YellowEyed from './yellow-eyed'
-import YellowEyedRaw from './yellow-eyed-raw'
+import YellowEyed from './yellow-eyed.ts'
+import YellowEyedRaw from './yellow-eyed-raw.ts'
 
 export default YellowEyed
 export { YellowEyedRaw }
