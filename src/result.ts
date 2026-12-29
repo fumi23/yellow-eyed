@@ -4,19 +4,8 @@ type OkResult<T> = {
 }
 type ErrorResult = {
   result: 'error'
+  /** 機器が返した 3 桁のエラーコード */
   code: string
   description: string
 }
-type Result<T> = OkResult<T> | ErrorResult
-
-const Result = {
-  map<T, U>(res: Result<T>, callback: (_: T) => U): Result<U> {
-    if (res.result === 'ok') {
-      return { result: 'ok', value: callback(res.value) }
-    } else {
-      return res
-    }
-  }
-}
-
-export default Result
+export type Result<T> = OkResult<T> | ErrorResult

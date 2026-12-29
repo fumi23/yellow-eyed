@@ -1,180 +1,164 @@
-import { strict as assert } from 'node:assert'
-
-import Result from './result.ts'
+import CommandQueue from './command-queue.ts'
+import { type Command, parseResponse } from './protocol.ts'
+import type { Result } from './result.ts'
 import Schedule from './schedule.ts'
 import Time from './time.ts'
 import { chop } from './util/array.ts'
 import YellowEyedRaw from './yellow-eyed-raw.ts'
 
-const DOCUMENT_PATH = 'https://i-remocon.com/hp/documents/IRM03WLA_command_ref_v1.pdf'
+/** setClock で設定できる最小の UNIX 時刻 (秒) */
+const MIN_CLOCK = 1293775200
 
-type Command =
-  'au' | 'vr' | 'li' | 'hu' | 'te' | 'se' | 'is' | 'ic' | 'cc' | 'tg' | 'ts' | 'tm' | 'tl' | 'td'
-type Version = { version: string }
-type Illuminance = { illuminance: number }
-type Humidity = { humidity: number }
-type Temperature = { temperature: number }
-type AllSensors = Illuminance & Humidity & Temperature
-type Signal = { signalId: string }
-type Timer = Signal & Time & Schedule
-type TimerId = { timerId: string }
-type TimerEntry = TimerId & Timer
+export type Options = {
+  /** 接続先のポート番号 (既定値 51013) */
+  port?: number
+  /** 接続と応答待ちそれぞれのタイムアウト (ミリ秒、既定値 10000) */
+  timeout?: number
+}
+export type Version = { version: string }
+export type Illuminance = { illuminance: number }
+export type Humidity = { humidity: number }
+export type Temperature = { temperature: number }
+export type AllSensors = Illuminance & Humidity & Temperature
+export type Signal = { signalId: string }
+export type Clock = { time: Date }
+export type Timer = Signal & Clock & { schedule?: Schedule }
+export type TimerId = { timerId: string }
+export type TimerEntry = TimerId & Required<Timer>
 
-type Callback = (_response: string) => void
 type Response<T> = Promise<Result<T>>
 
 export default class YellowEyed {
-  private client: YellowEyedRaw
-  private callbackStack: Callback[] = []
+  private readonly queue: CommandQueue
 
-  constructor(host: string) {
-    this.client = new YellowEyedRaw(host)
-    this.receiveLoop()
+  constructor(host: string, { port, timeout = 10_000 }: Options = {}) {
+    this.queue = new CommandQueue(new YellowEyedRaw(host, { port }), timeout)
   }
 
-  private get hasPendingCommand() {
-    return this.callbackStack.length > 0
-  }
-
-  private async receiveLoop() {
-    const generator = this.client.waitReceive()
-    for await (const response of generator) {
-      const callback = this.callbackStack.pop()
-      callback?.(response)
-
-      if (!this.hasPendingCommand) {
-        await this.client.close()
-      }
-    }
-  }
-
-  private async sendCommandRaw(command: string): Promise<string> {
-    if (!this.hasPendingCommand) {
-      await this.client.connect()
-    }
-    return new Promise(resolve => {
-      this.callbackStack.push(resolve)
-      this.client.send(command)
+  healthCheck(): Response<void> {
+    return this.request('au', [], ([response]) => {
+      if (response !== 'ok') throw new Error('Not ok')
     })
   }
 
-  private async sendCommandNaive(command: Command): Response<string> {
-    const response = await this.sendCommandRaw(command)
-    return {
-      result: 'ok',
-      value: response
-    }
+  version(): Response<Version> {
+    return this.request('vr', [], ([version]) => ({ version }))
   }
 
-  private async sendCommand(cmd: Command, ...params: unknown[]): Response<string[]> {
-    const command = [cmd, ...params].join(';')
-    const response = await this.sendCommandRaw(command)
-    const [tag, result, ...values] = response.split(';')
-    if (tag !== cmd) {
-      throw new Error(`Command mismatched: ${response}`)
-    }
-    switch (result) {
-      case 'ok':
-        return {
-          result: 'ok',
-          value: values
-        }
-      case 'err':
-        return {
-          result: 'error',
-          code: values[0],
-          description: `See ${DOCUMENT_PATH}`
-        }
-      default:
-        throw new Error(`Unknown result: ${response}`)
-    }
-  }
-
-  async healthCheck(): Response<void> {
-    const result = await this.sendCommandNaive('au')
-    return Result.map(result, response => {
-      assert.equal(response, 'ok')
+  /** 照度 (ルクス) */
+  illuminance(): Response<Illuminance> {
+    return this.request('li', [], values => {
+      const [illuminance] = parseNumbers(values, 1)
+      return { illuminance }
     })
   }
 
-  async version(): Response<Version> {
-    const result = await this.sendCommandNaive('vr')
-    return Result.map(result, response => ({ version: response }))
+  /** 湿度 (%) */
+  humidity(): Response<Humidity> {
+    return this.request('hu', [], values => {
+      const [humidity] = parseNumbers(values, 1)
+      return { humidity }
+    })
   }
 
-  async illuminance(): Response<Illuminance> {
-    const result = await this.sendCommand('li')
-    return Result.map(result, values => ({ illuminance: Number(values[0]) }))
+  /** 温度 (℃) */
+  temperature(): Response<Temperature> {
+    return this.request('te', [], values => {
+      const [temperature] = parseNumbers(values, 1)
+      return { temperature }
+    })
   }
 
-  async humidity(): Response<Humidity> {
-    const result = await this.sendCommand('hu')
-    return Result.map(result, values => ({ humidity: Number(values[0]) }))
+  allSensors(): Response<AllSensors> {
+    return this.request('se', [], values => {
+      const [illuminance, humidity, temperature] = parseNumbers(values, 3)
+      return { illuminance, humidity, temperature }
+    })
   }
 
-  async temperature(): Response<Temperature> {
-    const result = await this.sendCommand('te')
-    return Result.map(result, values => ({ temperature: Number(values[0]) }))
-  }
-
-  async allSensors(): Response<AllSensors> {
-    const result = await this.sendCommand('se')
-    return Result.map(result, values => ({
-      illuminance: Number(values[0]),
-      humidity: Number(values[1]),
-      temperature: Number(values[2])
-    }))
-  }
-
+  /** 学習済みのリモコン信号を発信する */
   async emitSignal({ signalId }: Signal): Response<void> {
-    const result = await this.sendCommand('is', signalId)
-    return Result.map(result, _ => {})
+    return this.request('is', [validSignalId(signalId)], () => {})
   }
 
+  /** リモコン信号を学習する。信号を受信するか cancelInputSignal で中止するまで完了しない */
   async inputSignal({ signalId }: Signal): Response<void> {
-    const result = await this.sendCommand('ic', signalId)
-    return Result.map(result, _ => {})
+    return this.request('ic', [validSignalId(signalId)], () => {})
   }
 
-  async cancelInputSignal(): Response<void> {
-    const result = await this.sendCommand('cc')
-    return Result.map(result, _ => {})
+  cancelInputSignal(): Response<void> {
+    return this.request('cc', [], () => {})
   }
 
-  async clock(): Response<Time> {
-    const result = await this.sendCommand('tg')
-    return Result.map(result, values => ({ time: Time.parse(values[0]) }))
+  clock(): Response<Clock> {
+    return this.request('tg', [], ([timestamp]) => ({ time: Time.parse(timestamp) }))
   }
 
-  async setClock({ time }: Time): Response<void> {
-    const timestamp = Time.stringify(time)
-    const result = await this.sendCommand('ts', timestamp)
-    return Result.map(result, _ => {})
+  async setClock({ time }: Clock): Response<void> {
+    return this.request('ts', [Time.stringify(time, MIN_CLOCK)], () => {})
   }
 
   async inputTimer({ signalId, time, schedule = 0 }: Timer): Response<void> {
-    const timestamp = Time.stringify(time)
-    const code = Schedule.stringify(schedule)
-    const result = await this.sendCommand('tm', signalId, timestamp, code)
-    return Result.map(result, _ => {})
+    const params = [validSignalId(signalId), Time.stringify(time), Schedule.stringify(schedule)]
+    return this.request('tm', params, () => {})
   }
 
+  /** タイマーが 1 件もなければ空配列になる */
   async listTimers(): Response<TimerEntry[]> {
-    const result = await this.sendCommand('tl')
-    return Result.map(result, ([length, ...flattedValues]) => {
-      const timers = chop(flattedValues, 4).map(values => ({
-        timerId: values[0],
-        signalId: values[1],
-        time: Time.parse(values[2]),
-        schedule: Schedule.parse(values[3])
+    const result = await this.request('tl', [], ([length, ...values]) => {
+      if (values.length !== Number(length) * 4) throw new Error('Length mismatched')
+      return chop(values, 4).map(([timerId, signalId, time, schedule]) => ({
+        timerId,
+        signalId,
+        time: Time.parse(time),
+        schedule: Schedule.parse(schedule)
       }))
-      assert.equal(timers.length, Number(length))
-      return timers
     })
+    // 機器はタイマーが 1 件もないことをエラーとして返す
+    if (result.result === 'error' && result.code === '001') {
+      return { result: 'ok', value: [] }
+    }
+    return result
   }
 
   async deleteTimer({ timerId }: TimerId): Response<void> {
-    const result = await this.sendCommand('td', timerId)
-    return Result.map(result, _ => {})
+    return this.request('td', [validTimerId(timerId)], () => {})
   }
+
+  private async request<T>(
+    command: Command,
+    params: string[],
+    parse: (values: string[]) => T
+  ): Response<T> {
+    const response = await this.queue.submit(command, params)
+    const result = parseResponse(command, response)
+    if (result.result === 'error') return result
+    try {
+      return { result: 'ok', value: parse(result.value) }
+    } catch (cause) {
+      throw new Error(`Unexpected response: ${response}`, { cause })
+    }
+  }
+}
+
+function parseNumbers(values: string[], length: number): number[] {
+  if (values.length !== length) throw new Error('Length mismatched')
+  return values.map(value => {
+    if (!/^-?\d+(\.\d+)?$/.test(value)) throw new Error(`Not a number: ${value}`)
+    return Number(value)
+  })
+}
+
+function validSignalId(signalId: string): string {
+  if (!/^[A-Za-z0-9]{1,20}$/.test(signalId) || signalId === '0') {
+    throw new RangeError(`Invalid signalId: ${JSON.stringify(signalId)}`)
+  }
+  return signalId
+}
+
+function validTimerId(timerId: string): string {
+  if (!/^([1-9]\d?|100)$/.test(timerId)) {
+    throw new RangeError(`Invalid timerId: ${JSON.stringify(timerId)}`)
+  }
+  return timerId
 }
